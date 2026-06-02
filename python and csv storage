@@ -1,0 +1,21 @@
+import serial
+import csv
+
+arduino_port = 'COM6'  # Update this to your Arduino's port
+baud = 115200
+filename = "ThisData.csv"
+
+ser = serial.Serial(arduino_port, baud)
+file = open(filename, 'w', newline='')
+print("Created file")
+getData = ser.readline()
+dataString = getData.decode('utf-8')
+data=dataString.strip()
+newData = data.split(',')
+sensor_data = []
+sensor_data.append(newData)
+
+with open('example.csv', 'w', newline='') as csvfile:
+    writer = csv.writer(csvfile)
+    writer.writerows(sensor_data)
+print("FINALLY")
