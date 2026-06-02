@@ -1,69 +1,146 @@
-# Prerequisites
-*.d
+#include <Adafruit_CircuitPlayground.h>
 
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
+// Pin settings
+#define TRIG_PIN A3  // ultrasonic sensor trig
+#define ECHO_PIN A2  // ultrasonic sensor echo
 
-# Precompiled Headers
-*.gch
-*.pch
+// Sample settings
+#define MAX_SAMPLES 1000 // Total sample set
+#define LOG_INTERVAL 500  // collect data every 500 ms (2 data recorded each second)
+#define TEST_DURATION 480000 //480000ms=8 minutes
 
-# Linker files
-*.ilk
+// Data arrays-raw data of sensors
+uint32_t timestamps[MAX_SAMPLES]; //each time spot
 
-# Debugger Files
-*.pdb
+float distance_data[MAX_SAMPLES]; // data of distance sensor(unit: cm)
+uint8_t phase_data[MAX_SAMPLES]; // different phase with different seating position
 
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-*.so.*
+int sampleIndex = 0; // data already saved(add after read one set)
+unsigned long lastLog = 0; // time from last data extracted
+unsigned long startTime; // time for programme to start
+bool loggingFinished = false; // data extraction not finished (becoming “True” after all data set read)
+bool dumped = false; // becoming “True” after data has output (prevent repetition)
+
+// Protocol phase
+uint8_t phase = 0; // normal seating position
+bool lastRightButton = false; // press right button(change phase by pressing right button, every 1 minute)
+
+void setup() {
+  CircuitPlayground.begin();
+  Serial.begin(115200);
 
 
-# Fortran module files
-*.mod
-*.smod
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
 
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
+  digitalWrite(TRIG_PIN, LOW); // LOW-not activate initially
 
-# Executables
-*.exe
-*.out
-*.app
+  delay(2000);
 
-# Build directories
-build/
-Build/
-build-*/
+  startTime = millis(); // time from start until now
 
-# CMake generated files
-CMakeFiles/
-CMakeCache.txt
-cmake_install.cmake
-Makefile
-install_manifest.txt
-compile_commands.json
+  Serial.println(F("--- POSTURE SENSOR LOGGING STARTED ---"));
+  Serial.println(F("Press RIGHT button to change phase."));
+  Serial.println(F("Press LEFT button to dump data.")); //extract data out by pressing left button
+}
 
-# Temporary files
-*.tmp
-*.log
-*.bak
-*.swp
+void loop() {
+  bool rightButton = CircuitPlayground.rightButton(); // Change protocol phase
 
-# vcpkg
-vcpkg_installed/
+if (rightButton && !lastRightButton) {
+    phase++;
 
-# debug information files
-*.dwo
+    if (phase > 7) {  
+      phase = 7;  // 7 is max level of phase and maintain at highest level
+    }
 
-# test output & cache
-Testing/
-.cache/
+    Serial.print(F("Phase changed to: "));
+    Serial.println(phase);                 //serial monitor show “phase”
+
+    CircuitPlayground.playTone(800, 100); //800HZ, 100ms
+  }
+
+  lastRightButton = rightButton;
+  
+// Logging data
+  if (!loggingFinished) {
+    if ((millis() - startTime >= TEST_DURATION) || (sampleIndex >= MAX_SAMPLES)) {  
+      loggingFinished = true; // stop logging data if one condition met
+      Serial.println(F("--- LOGGING FINISHED ---"));
+    }
+
+    if (millis() - lastLog >= LOG_INTERVAL) {
+      lastLog = millis();  //update extraction time
+
+      if (sampleIndex < MAX_SAMPLES) {                   // sample not complete
+        timestamps[sampleIndex] = millis() - startTime;  // testing time store in “timestamp”
+
+        // Read flex sensor
+   
+
+        // Read ultrasonic distance sensor
+        distance_data[sampleIndex] = readDistanceCM();
+
+        // Save current phase
+        phase_data[sampleIndex] = phase;
+
+        sampleIndex++;
+      }
+    }
+  }
+
+// press left button to dump data
+  if (CircuitPlayground.leftButton() && !dumped) {
+    Serial.println(F("--- MANUAL DUMP ---"));
+    loggingFinished = true;                 //stop data recording
+  }
+
+// Dump data once logging finished
+  if (loggingFinished && !dumped) {
+    dumpData();
+  }
+}
+
+// Read distance from ultrasonic sensor by forming a pulse
+float readDistanceCM() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  // Read echo pulse duration for max=30000 micro seconds(more far, duration longer)
+  long duration = pulseIn(ECHO_PIN, HIGH, 30000); 
+
+  // NO echo is received, data not effective
+  if (duration == 0) {
+    return -1;
+  }
+
+  // calculate distance in cm(v=0.0343cm/microsecond)
+  float distance = duration * 0.0343 / 2.0;    //折返
+return distance;
+}
+
+// Dump data to Serial Monitor
+void dumpData() {
+  dumped = true; // mark data has dumped and prevent repetition
+
+  Serial.println(F("=== DATA START ==="));  // start printing data
+  Serial.println(F("time_ms,phase,flex_raw,distance_cm")); //print the header of the data
+
+  for (int i = 0; i < sampleIndex; i++) {
+    Serial.print(timestamps[i]);   //print time
+    Serial.print(",");
+
+    Serial.print(phase_data[i]);   //print different phase
+    Serial.print(",");
+
+
+    Serial.println(distance_data[i]);  //print distance (cm) data
+  }
+
+  Serial.println(F("=== DATA END ==="));
+}
