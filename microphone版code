@@ -1,0 +1,336 @@
+#include <Adafruit_CircuitPlayground.h>
+#include<arduinoFFT.h>
+const int trig_pin = A3;
+const int echo_pin = A2;
+const int flex_pin = A1;
+
+
+// Alarm settings
+const int ALARM_FREQ = 1000;        
+const int BEEP_TIME = 150;          
+const int BEEP_GAP = 120;           
+const int LOOP_DELAY = 120;   
+
+const unsigned long ALARM_CONFIRM_TIME = 60000;    //time duration=1min  
+
+
+// Alarm types
+const int alarm0 = 0;
+const int alarm1 = 1;
+const int alarm2 = 2;
+const int alarm = 3;    //连续的尖叫
+
+//设置用来计时的variable
+int previousAlarmType = alarm0;  //默认上一轮的处于安全距离
+unsigned long alarmStartTime = 0; //进入不安全距离 开始计时
+bool alarmTimingStarted = false;  //false:默认一开始没有开始计时
+
+// Current mode
+// false = reading, true = writing
+bool writingMode = false; // default starts as Reading
+
+// Microphone FFT settings
+uint16_t spectrum[32];
+
+// Approximate bin width.
+// Adafruit FFT example often uses around 35 Hz per bin.
+const float BIN_WIDTH_HZ = 35.0;
+
+// Frequency command ranges
+const int READING_MIN_HZ = 200;
+const int READING_MAX_HZ = 500;
+
+const int WRITING_MIN_HZ = 700;
+const int WRITING_MAX_HZ = 900;
+
+// Threshold for detecting a strong beep.
+// You may need to adjust this after testing.
+const int MIC_THRESHOLD = 35;
+
+//distance sensor function
+float writingDistanceCM() {             
+  digitalWrite(trig_pin, LOW);      // trigger distance sensor response
+  delayMicroseconds(2);           
+ 
+  digitalWrite(trig_pin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trig_pin, LOW);
+
+  unsigned long duration = pulseIn(echo_pin, HIGH, 30000); //wait for 30000
+
+if (duration == 0) {   //exceed 3000, no echo received
+    return 0;
+  }
+
+float distance = duration * 0.0343 / 2.0;
+  return distance;
+}
+
+//flex short sensor function
+int readFlexValue() {
+  int flexValue = analogRead(flex_pin);
+  return flexValue;
+}
+
+//Microphone frequency detection 
+int detectDominantFrequency() {
+  CircuitPlayground.mic.fft(spectrum);
+
+  int maxBin = 0;
+  uint16_t maxValue = 0;
+
+  // Ignore bin 0 because it can contain low-frequency noise
+  for (int i = 1; i < 32; i++) {
+    if (spectrum[i] > maxValue) {
+      maxValue = spectrum[i];
+      maxBin = i;
+    }
+  }
+
+  int dominantFrequency = maxBin * BIN_WIDTH_HZ;
+
+  // If sound is not strong enough, return -1 = no valid beep detected
+  if (maxValue < MIC_THRESHOLD) {
+    return -1;
+  }
+
+  return dominantFrequency;
+}
+
+
+//Auto mode selection by microphone 
+void updateModeByMicrophone() {
+  int freq = detectDominantFrequency();
+
+  if (freq >= READING_MIN_HZ && freq <= READING_MAX_HZ) {
+    writingMode = false;   // Reading mode
+  }
+  else if (freq >= WRITING_MIN_HZ && freq <= WRITING_MAX_HZ) {
+    writingMode = true;    // Writing mode
+  }
+  // else: keep previous mode
+
+  Serial.print("Detected frequency: ");
+  Serial.print(freq);
+  Serial.print(" Hz, ");
+}
+
+//sound function
+void noAlarm() {                                  // no response
+}
+
+void beepOnce() {                                //define function beep one time
+  CircuitPlayground.playTone(ALARM_FREQ, BEEP_TIME);
+  delay(BEEP_GAP);
+}
+
+void beepTwice() {                            //beep 2 times
+  beepOnce();
+  beepOnce();
+}
+
+void alarmContinuous() {
+  CircuitPlayground.playTone(ALARM_FREQ, 1000);     //beep last 1s  
+  delay(50);
+}
+
+//matching alarm type with sounds 
+void playAlarm(int alarmType) {
+  if (alarmType == alarm1) {
+    beepOnce();
+  }
+  else if (alarmType == alarm2) {
+    beepTwice();
+  }
+  else if (alarmType == alarm) {
+    alarmContinuous();
+  }
+  else {
+    noAlarm();
+  }
+}
+
+//reading mode condition for alarm to sound and alarm type 
+int readAlarmType (float d) {
+  if (d < 20) {
+    return alarm;
+  }
+  else if (d>=20 && d< 30) {
+    return alarm2;
+  }
+  else if (d>=30 && d< 39) {
+    return alarm1;
+  }
+  else if (d>=39&& d<= 47) {
+    return alarm0;
+  }
+  else if (d>47 && d< 64) {
+    return alarm1;
+  }
+  else if (d>=64 && d< 94) {
+    return alarm2;
+  }
+  else {
+    return alarm;
+  }
+}
+
+//writing mode condition for alarm to sound
+int writeAlarmType (float d) {
+  if (d < 20) {
+    return alarm;
+  }
+  else if (d>=20 && d< 25) {
+    return alarm1;
+  }
+  else if (d>=25 && d<35){
+    return alarm0;
+  }
+else {
+    return alarm0;
+}
+}
+
+// Flex sensor hunchback matching alarm
+int flexAlarmType(int flexValue) {
+  if (flexValue >= 191 && flexValue <= 240) {
+    return alarm0;
+  }
+
+  else if (flexValue >= 0 && flexValue < 191) {
+    return alarm1;
+  }
+
+   else {
+    return alarm0;
+  }
+}
+
+// combination of 2 sensors(如果两个sensor都在危险范围，按distance逻辑报警)
+int combineAlarmTypes(int distanceAlarmType, int flexAlarmTypeValue) {
+  if (distanceAlarmType != alarm0) {  //follow distance sensor to have alarm
+    return distanceAlarmType;
+  }
+
+  if (flexAlarmTypeValue != alarm0) {  //只有flex sensor
+    return flexAlarmTypeValue;
+  }
+
+  // Both safe                 //都安全
+  return alarm0;
+}
+
+void handleAlarmWithOneMinuteDelay(int alarmType) {
+  unsigned long currentTime = millis();
+
+  // Case 1: 当前距离属于alarm type=alaem0，无alarm
+  if (alarmType == alarm0) {
+    alarmTimingStarted = false;
+    alarmStartTime = 0;
+    previousAlarmType = alarm0;
+    noAlarm();
+    return;
+  }
+
+  // Case 2: 当前距离不在alarm0范围，开始计时
+  if (alarmTimingStarted == false) {
+    alarmTimingStarted = true;     //开始计时
+    alarmStartTime = currentTime;
+  }
+
+  // 保存当前alarmType,save as “previousAlarmType”
+  previousAlarmType = alarmType;
+
+  //  <1min no alarm
+  if (currentTime - alarmStartTime < ALARM_CONFIRM_TIME) {
+    noAlarm();
+    return;
+  }
+
+  //  >=60s, alarm plays
+  // 按当前这一轮的 alarmType 发声
+  playAlarm(alarmType);
+}
+
+//
+void setup() {
+  CircuitPlayground.begin();
+
+  pinMode(trig_pin, OUTPUT);
+  pinMode(echo_pin, INPUT);
+  pinMode(flex_pin, INPUT);
+
+  Serial.begin(115200);
+
+  CircuitPlayground.clearPixels();
+}
+
+void loop() {
+  float d = writingDistanceCM();
+  int flexValue = readFlexValue();
+
+  // Update mode by microphone frequency command
+  updateModeByMicrophone();
+
+  bool readingMode = !writingMode;
+
+  int distanceAlarmType;
+  int flexType;
+  int finalAlarmType;
+
+//distance alarm type base on current mode
+  if (readingMode) {
+    distanceAlarmType = readAlarmType(d);
+  } else {
+    distanceAlarmType = writeAlarmType(d);
+  }
+
+//flex sensor alarm type
+ flexType = flexAlarmType(flexValue);
+
+// Combine both alarm systems(都有的情况distance 优先）
+ finalAlarmType = combineAlarmTypes(distanceAlarmType, flexType);
+
+Serial.print("Distance: ");
+  Serial.print(d);
+  Serial.print(" cm, Mode: ");
+  Serial.println(writingMode ? "Writing" : "Reading");
+
+  Serial.print(", Flex value: ");
+  Serial.print(flexValue);
+
+  Serial.print(", Distance alarm type: ");
+  Serial.print(distanceAlarmType);
+
+  Serial.print(", Flex alarm type: ");
+  Serial.print(flexType);
+
+//alarm time print
+  Serial.print(", Final alarm type: ");
+  Serial.println(finalAlarmType);
+
+  Serial.print("Time in unsafe condition: ");
+  if (finalAlarmType == alarm0 || alarmTimingStarted == false) {
+    Serial.println("0 ms");
+  } else {
+    Serial.print(millis() - alarmStartTime);
+    Serial.println(" ms");
+  }
+ 
+
+// Light indicator:
+  CircuitPlayground.clearPixels();
+  if (readingMode) {
+    CircuitPlayground.setPixelColor(0, 0, 40, 0);   //reading mode第0号灯是 green
+  } else {
+    CircuitPlayground.setPixelColor(0, 0, 0, 40);   // writing mode第0号灯是blue
+  }
+  //If flex sensor detects hunchback, turn pixel 1 red
+  if (flexType != alarm0) {
+    CircuitPlayground.setPixelColor(1, 40, 0, 0);
+  }
+
+  handleAlarmWithOneMinuteDelay(finalAlarmType);
+
+  delay(LOOP_DELAY);
+}
